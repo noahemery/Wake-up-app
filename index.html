@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#000000">
+<title>Scan to Stop</title>
+<style>
+  :root { --bg:#000; --fg:#fff; --accent:#ff1f3d; --ok:#19e07a; --muted:#9a9a9a; --panel:#151515; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--fg);
+    font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  body { overscroll-behavior:none; }
+  .screen { display:none; min-height:100vh; min-height:100dvh; flex-direction:column; align-items:center;
+    justify-content:center; padding:max(20px, env(safe-area-inset-top)) 16px max(20px, env(safe-area-inset-bottom)); text-align:center; gap:18px; }
+  .screen.active { display:flex; }
+  h1 { margin:0; font-size:clamp(28px, 8vw, 48px); letter-spacing:.5px; }
+  p { margin:0; color:var(--muted); font-size:17px; line-height:1.4; max-width:30em; }
+  button { font:inherit; border:0; border-radius:16px; padding:16px 22px; font-size:18px; font-weight:700;
+    background:#2a2a2a; color:var(--fg); cursor:pointer; width:100%; max-width:420px; }
+  button:active { transform:scale(.98); }
+  button.primary { background:var(--fg); color:#000; }
+  button.link { background:none; color:var(--muted); font-weight:500; text-decoration:underline; width:auto; }
+  #startBtn { width:min(78vw, 360px); height:min(78vw, 360px); border-radius:50%; background:var(--accent);
+    color:#fff; font-size:clamp(44px, 14vw, 72px); font-weight:900; letter-spacing:2px;
+    box-shadow:0 0 0 10px rgba(255,31,61,.25), 0 0 60px rgba(255,31,61,.6); max-width:none; }
+  #startBtn:disabled { background:#333; box-shadow:none; color:#777; }
+  #clock { font-size:clamp(40px, 13vw, 72px); font-weight:800; font-variant-numeric:tabular-nums; }
+  /* Ringing */
+  #ringing { background:var(--accent); justify-content:flex-start; animation:flash 1s steps(1) infinite; }
+  @keyframes flash { 50% { background:#000; } }
+  #ringing h1 { font-size:clamp(26px, 7vw, 40px); }
+  .reader { width:100%; max-width:480px; background:#000; border-radius:16px; overflow:hidden; border:4px solid #fff; min-height:240px; }
+  .reader video { width:100% !important; height:auto !important; display:block; }
+  #ringMsg { color:#fff; font-weight:700; min-height:1.4em; font-size:18px; }
+  #wrongMsg { color:#fff; background:#000; padding:6px 12px; border-radius:10px; font-weight:700; visibility:hidden; }
+  /* Done */
+  #done { background:var(--ok); color:#000; }
+  #done p { color:#063; }
+  #doneTime { font-size:clamp(56px, 18vw, 96px); font-weight:900; font-variant-numeric:tabular-nums; }
+  #done button { background:#000; color:#fff; }
+  /* Setup */
+  #setup { justify-content:flex-start; }
+  .card { background:var(--panel); border-radius:18px; padding:18px; width:100%; max-width:480px; display:flex; flex-direction:column; gap:12px; align-items:center; }
+  .code { font-family:ui-monospace, Menlo, monospace; background:#000; padding:8px 12px; border-radius:10px; word-break:break-all; color:var(--ok); }
+  #qrImg { background:#fff; padding:16px; border-radius:12px; width:min(80vw, 320px); image-rendering:pixelated; }
+  .status { font-weight:700; min-height:1.4em; }
+  .status.good { color:var(--ok); } .status.bad { color:var(--accent); }
+  .hidden { display:none !important; }
+  @media print {
+    body * { visibility:hidden; }
+    #printArea, #printArea * { visibility:visible; }
+    #printArea { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; background:#fff; }
+    #qrImg { width:12cm; padding:0; }
+  }
+</style>
+</head>
+<body>
+
+<!-- ALARM (default) -->
+<section id="alarm" class="screen active">
+  <div id="clock">--:--</div>
+  <button id="startBtn">START</button>
+  <p id="alarmHint">Tap START, then scan your code to silence the alarm.</p>
+  <button class="link" id="toSetup">Setup</button>
+</section>
+
+<!-- RINGING -->
+<section id="ringing" class="screen">
+  <h1>SCAN YOUR CODE</h1>
+  <div id="ringReader" class="reader"></div>
+  <div id="wrongMsg">Wrong code. Keep looking.</div>
+  <div id="ringMsg"></div>
+  <button id="retryCam" class="primary hidden">Retry camera</button>
+</section>
+
+<!-- DONE -->
+<section id="done" class="screen">
+  <h1>You're up.</h1>
+  <div id="doneTime">--:--</div>
+  <p id="doneDate"></p>
+  <button id="backBtn">Back to alarm screen</button>
+</section>
+
+<!-- SETUP -->
+<section id="setup" class="screen">
+  <h1>Setup</h1>
+  <div class="card">
+    <div>Saved code:</div>
+    <div id="savedCode" class="code">none</div>
+  </div>
+
+  <div class="card">
+    <button class="primary" id="scanSetupBtn">Scan a barcode / QR to save</button>
+    <button id="testScanBtn">Test scan (silent)</button>
+    <div id="setupReader" class="reader hidden"></div>
+    <div id="setupStatus" class="status"></div>
+    <button id="cancelScanBtn" class="hidden">Cancel scan</button>
+  </div>
+
+  <div class="card">
+    <button id="genBtn">Generate a QR code to print</button>
+    <div id="printArea" class="hidden">
+      <img id="qrImg" alt="Your wake-up QR code">
+    </div>
+    <p id="genHint" class="hidden">Long-press the image to save it, or print it. Then tap "Save as my code".</p>
+    <button class="primary hidden" id="saveGenBtn">Save as my code</button>
+    <button class="hidden" id="printBtn">Print</button>
+  </div>
+
+  <div class="card">
+    <button id="soundTestBtn">Play alarm sound for 3 s</button>
+  </div>
+
+  <button class="link" id="setupDone">Done</button>
+</section>
+
+<audio id="alarmAudio" loop playsinline preload="auto"></audio>
+
+<script>
+(function () {
+  'use strict';
+  var KEY = 'scanToStop.code';
+  var $ = function (id) { return document.getElementById(id); };
+
+  // ---------- Library loading (CDN with fallbacks) ----------
+  function loadScript(urls) {
+    return new Promise(function (resolve, reject) {
+      var i = 0;
+      (function next() {
+        if (i >= urls.length) return reject(new Error('Could not load ' + urls[0]));
+        var s = document.createElement('script');
+        s.src = urls[i++];
+        s.onload = resolve;
+        s.onerror = function () { s.remove(); next(); };
+        document.head.appendChild(s);
+      })();
+    });
+  }
+  var qrLib = loadScript([
+    'https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js',
+    'https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js',
+    'lib/html5-qrcode.min.js'
+  ]);
+  qrLib.catch(function () {}); // handled where used
+  var genLib = null;
+  function loadGenLib() {
+    if (!genLib) genLib = loadScript([
+      'https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js',
+      'https://unpkg.com/qrcode-generator@1.4.4/qrcode.js',
+      'lib/qrcode-generator.js'
+    ]);
+    return genLib;
+  }
+
+  // ---------- Alarm sound: generated 16-bit WAV as a data URI ----------
+  function makeAlarmWav() {
+    var rate = 22050, secs = 1.6, n = Math.floor(rate * secs);
+    var data = new Int16Array(n);
+    var amp = 32000, phase = 0;
+    for (var i = 0; i < n; i++) {
+      var t = i / rate, f, on = true, wave;
+      if (t < 0.8) {
+        // 4 fast harsh beeps alternating two pitches
+        var k = Math.floor(t / 0.2), local = t - k * 0.2;
+        on = local < 0.14;
+        f = (k % 2 === 0) ? 2600 : 1900;
+        phase += f / rate;
+        wave = (phase % 1) < 0.5 ? 1 : -1;               // square
+      } else {
+        // rising sawtooth sweep
+        var u = (t - 0.8) / 0.8;
+        f = 700 + 2300 * u;
+        on = u < 0.94;
+        phase += f / rate;
+        wave = 2 * (phase % 1) - 1;                       // saw
+        wave = Math.max(-1, Math.min(1, wave * 1.6));     // clip = harsher
+      }
+      data[i] = on ? Math.round(wave * amp) : 0;
+    }
+    var buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+    function str(o, s) { for (var j = 0; j < s.length; j++) v.setUint8(o + j, s.charCodeAt(j)); }
+    str(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); str(8, 'WAVE');
+    str(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+    str(36, 'data'); v.setUint32(40, n * 2, true);
+    for (var m = 0; m < n; m++) v.setInt16(44 + m * 2, data[m], true);
+    var bytes = new Uint8Array(buf), bin = '', CH = 0x8000;
+    for (var p = 0; p < bytes.length; p += CH) bin += String.fromCharCode.apply(null, bytes.subarray(p, p + CH));
+    return 'data:audio/wav;base64,' + btoa(bin);
+  }
+  var audio = $('alarmAudio');
+  audio.src = makeAlarmWav();
+  audio.loop = true;
+  audio.load();
+
+  // ---------- State ----------
+  var ringing = false;
+  var ringScanner = null;
+  var setupScanner = null;
+  var wakeLock = null;
+  var watchdog = null;
+
+  function getCode() { try { return localStorage.getItem(KEY); } catch (e) { return null; } }
+  function setCode(v) { try { localStorage.setItem(KEY, v); } catch (e) { alert('Could not save (private browsing?)'); } }
+
+  function show(id) {
+    var s = document.querySelectorAll('.screen');
+    for (var i = 0; i < s.length; i++) s[i].classList.toggle('active', s[i].id === id);
+  }
+  function fmtTime(d) { return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
+
+  // ---------- Wake lock ----------
+  function requestWakeLock() {
+    if (!('wakeLock' in navigator)) return;
+    navigator.wakeLock.request('screen').then(function (l) { wakeLock = l; }).catch(function () {});
+  }
+  function releaseWakeLock() { if (wakeLock) { wakeLock.release().catch(function () {}); wakeLock = null; } }
+
+  // ---------- Scanner helpers ----------
+  function formats() {
+    var F = window.Html5QrcodeSupportedFormats;
+    return [F.QR_CODE, F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.CODE_128, F.CODE_39, F.CODE_93,
+            F.ITF, F.CODABAR, F.DATA_MATRIX, F.AZTEC, F.PDF_417];
+  }
+  function startScanner(elId, onCode) {
+    return qrLib.then(function () {
+      var sc = new Html5Qrcode(elId, {
+        formatsToSupport: formats(),
+        useBarCodeDetectorIfSupported: false,
+        experimentalFeatures: { useBarCodeDetectorIfSupported: false },
+        verbose: false
+      });
+      return sc.start(
+        { facingMode: 'environment' },
+        { fps: 12, disableFlip: false,
+          qrbox: function (w, h) {
+            // Scan almost the whole frame: works for wide 1D barcodes and big QR codes.
+            var bw = Math.max(60, Math.floor(w * 0.95));
+            var bh = Math.max(60, Math.floor(h * 0.95));
+            return { width: bw, height: bh };
+          } },
+        function (text) { onCode((text || '').trim()); },
+        function () {}
+      ).then(function () { return sc; });
+    });
+  }
+  function stopScanner(sc) {
+    if (!sc) return Promise.resolve();
+    var p;
+    try { p = sc.isScanning ? sc.stop() : Promise.resolve(); } catch (e) { p = Promise.resolve(); }
+    return p.catch(function () {}).then(function () { try { sc.clear(); } catch (e) {} });
+  }
+  function camErrorText(err) {
+    var s = String((err && (err.name || err.message)) || err || '');
+    if (/NotAllowed|Permission/i.test(s))
+      return 'Camera blocked. In Safari tap "aA" > Website Settings > Camera > Allow, then Retry.';
+    if (/load/i.test(s)) return 'Scanner library failed to load (no internet?). Retry.';
+    return 'Camera error: ' + s + '. Tap Retry.';
+  }
+
+  // ---------- Alarm flow ----------
+  function playAlarm() {
+    var p = audio.play();
+    if (p && p.catch) p.catch(function () {
+      $('ringMsg').textContent = 'Tap anywhere to restart the sound.';
+    });
+  }
+
+  function startRinging() {
+    var code = getCode();
+    if (!code) { show('setup'); return; }
+    ringing = true;
+    audio.currentTime = 0;
+    playAlarm();                    // must be synchronous inside the tap
+    show('ringing');
+    requestWakeLock();
+    // Keep the sound going if anything pauses it (camera start, interruptions)
+    clearInterval(watchdog);
+    watchdog = setInterval(function () { if (ringing && audio.paused) playAlarm(); }, 1000);
+    openRingCamera();
+  }
+
+  function openRingCamera() {
+    $('ringMsg').textContent = 'Starting camera…';
+    $('retryCam').classList.add('hidden');
+    stopScanner(ringScanner).then(function () {
+      ringScanner = null;
+      if (!ringing) return;
+      return startScanner('ringReader', onRingScan).then(function (sc) {
+        ringScanner = sc;
+        if (!ringing) { stopScanner(sc); return; }
+        $('ringMsg').textContent = 'Point the camera at your code.';
+        if (audio.paused) playAlarm();
+      });
+    }).catch(function (err) {
+      $('ringMsg').textContent = camErrorText(err);
+      $('retryCam').classList.remove('hidden');
+    });
+  }
+
+  var wrongTimer = null;
+  function onRingScan(text) {
+    if (!ringing) return;
+    if (text === getCode()) {
+      stopRinging();
+    } else {
+      $('wrongMsg').style.visibility = 'visible';
+      clearTimeout(wrongTimer);
+      wrongTimer = setTimeout(function () { $('wrongMsg').style.visibility = 'hidden'; }, 1500);
+    }
+  }
+
+  function stopRinging() {
+    ringing = false;
+    clearInterval(watchdog);
+    audio.pause();
+    audio.currentTime = 0;
+    releaseWakeLock();
+    var sc = ringScanner; ringScanner = null;
+    stopScanner(sc);
+    var now = new Date();
+    $('doneTime').textContent = fmtTime(now);
+    $('doneDate').textContent = now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
+    show('done');
+  }
+
+  // If the sound gets interrupted, any tap restarts it (a tap counts as a user gesture).
+  document.addEventListener('touchend', function () { if (ringing && audio.paused) playAlarm(); }, true);
+  document.addEventListener('click', function () { if (ringing && audio.paused) playAlarm(); }, true);
+  audio.addEventListener('pause', function () { if (ringing) setTimeout(playAlarm, 50); });
+
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState !== 'visible') return;
+    if (ringing) {
+      requestWakeLock();
+      if (audio.paused) playAlarm();
+      openRingCamera();             // camera is stopped by iOS when backgrounded
+    }
+  });
+
+  // ---------- Alarm screen ----------
+  function refreshAlarmScreen() {
+    var has = !!getCode();
+    $('startBtn').disabled = !has;
+    $('alarmHint').textContent = has
+      ? 'Tap START, then scan your code to silence the alarm.'
+      : 'No code saved yet. Open Setup first.';
+  }
+  function tick() { $('clock').textContent = fmtTime(new Date()); }
+  setInterval(tick, 1000); tick();
+
+  $('startBtn').addEventListener('click', startRinging);
+  $('retryCam').addEventListener('click', openRingCamera);
+  $('backBtn').addEventListener('click', function () { refreshAlarmScreen(); show('alarm'); });
+  $('toSetup').addEventListener('click', function () { renderSaved(); show('setup'); });
+
+  // ---------- Setup screen ----------
+  function renderSaved() { $('savedCode').textContent = getCode() || 'none'; }
+  function setStatus(msg, cls) { var s = $('setupStatus'); s.textContent = msg; s.className = 'status ' + (cls || ''); }
+
+  var setupMode = null; // 'save' | 'test'
+  function beginSetupScan(mode) {
+    setupMode = mode;
+    $('setupReader').classList.remove('hidden');
+    $('cancelScanBtn').classList.remove('hidden');
+    setStatus(mode === 'save' ? 'Point the camera at the code you want to use…' : 'Scan your code to test…');
+    stopScanner(setupScanner).then(function () {
+      return startScanner('setupReader', function (text) {
+        if (!text) return;
+        if (setupMode === 'save') {
+          setCode(text); renderSaved(); refreshAlarmScreen();
+          setStatus('Saved! Your code is: ' + text, 'good');
+          endSetupScan();
+        } else if (setupMode === 'test') {
+          if (text === getCode()) { setStatus('✅ Match! This code will stop the alarm.', 'good'); endSetupScan(); }
+          else setStatus('❌ Not your saved code: ' + text, 'bad');
+        }
+      });
+    }).then(function (sc) { setupScanner = sc; })
+      .catch(function (err) { setStatus(camErrorText(err), 'bad'); });
+  }
+  function endSetupScan() {
+    setupMode = null;
+    var sc = setupScanner; setupScanner = null;
+    stopScanner(sc);
+    $('setupReader').classList.add('hidden');
+    $('cancelScanBtn').classList.add('hidden');
+  }
+  $('scanSetupBtn').addEventListener('click', function () { beginSetupScan('save'); });
+  $('testScanBtn').addEventListener('click', function () {
+    if (!getCode()) { setStatus('Save a code first.', 'bad'); return; }
+    beginSetupScan('test');
+  });
+  $('cancelScanBtn').addEventListener('click', function () { endSetupScan(); setStatus(''); });
+
+  var pendingGen = null;
+  $('genBtn').addEventListener('click', function () {
+    loadGenLib().then(function () {
+      var rnd = '';
+      var a = new Uint8Array(8); crypto.getRandomValues(a);
+      for (var i = 0; i < a.length; i++) rnd += ('0' + a[i].toString(16)).slice(-2);
+      pendingGen = 'WAKEUP-' + rnd.toUpperCase();
+      var qr = qrcode(0, 'M'); qr.addData(pendingGen); qr.make();
+      $('qrImg').src = qr.createDataURL(10, 2);
+      $('printArea').classList.remove('hidden');
+      $('genHint').classList.remove('hidden');
+      $('saveGenBtn').classList.remove('hidden');
+      $('printBtn').classList.remove('hidden');
+    }).catch(function () { alert('Could not load the QR generator. Check your connection.'); });
+  });
+  $('saveGenBtn').addEventListener('click', function () {
+    if (!pendingGen) return;
+    setCode(pendingGen); renderSaved(); refreshAlarmScreen();
+    setStatus('Saved generated code. Print it and tape it up, then run "Test scan".', 'good');
+  });
+  $('printBtn').addEventListener('click', function () { window.print(); });
+
+  $('soundTestBtn').addEventListener('click', function () {
+    audio.currentTime = 0;
+    audio.play().catch(function (e) { alert('Sound blocked: ' + e); });
+    setTimeout(function () { if (!ringing) audio.pause(); }, 3000);
+  });
+
+  $('setupDone').addEventListener('click', function () { endSetupScan(); refreshAlarmScreen(); show('alarm'); });
+
+  refreshAlarmScreen();
+  if (!getCode()) { renderSaved(); show('setup'); }
+})();
+</script>
+</body>
+</html>
