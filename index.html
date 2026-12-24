@@ -124,33 +124,21 @@
   var KEY = 'scanToStop.code';
   var $ = function (id) { return document.getElementById(id); };
 
-  // ---------- Library loading (CDN with fallbacks) ----------
-  function loadScript(urls) {
+  // ---------- Library loading (from lib/, no outside servers) ----------
+  function loadScript(url) {
     return new Promise(function (resolve, reject) {
-      var i = 0;
-      (function next() {
-        if (i >= urls.length) return reject(new Error('Could not load ' + urls[0]));
-        var s = document.createElement('script');
-        s.src = urls[i++];
-        s.onload = resolve;
-        s.onerror = function () { s.remove(); next(); };
-        document.head.appendChild(s);
-      })();
+      var s = document.createElement('script');
+      s.src = url;
+      s.onload = resolve;
+      s.onerror = function () { s.remove(); reject(new Error('Could not load ' + url)); };
+      document.head.appendChild(s);
     });
   }
-  var qrLib = loadScript([
-    'https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js',
-    'https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js',
-    'lib/html5-qrcode.min.js'
-  ]);
+  var qrLib = loadScript('lib/html5-qrcode.min.js');
   qrLib.catch(function () {}); // handled where used
   var genLib = null;
   function loadGenLib() {
-    if (!genLib) genLib = loadScript([
-      'https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js',
-      'https://unpkg.com/qrcode-generator@1.4.4/qrcode.js',
-      'lib/qrcode-generator.js'
-    ]);
+    if (!genLib) genLib = loadScript('lib/qrcode-generator.js');
     return genLib;
   }
 
@@ -249,7 +237,8 @@
   function stopScanner(sc) {
     if (!sc) return Promise.resolve();
     var p;
-    try { p = sc.isScanning ? sc.stop() : Promise.resolve(); } catch (e) { p = Promise.resolve(); }
+    // getState(), not isScanning: isScanning is still false for a moment after the camera turns on.
+    try { p = sc.getState() === Html5QrcodeScannerState.SCANNING ? sc.stop() : Promise.resolve(); } catch (e) { p = Promise.resolve(); }
     return p.catch(function () {}).then(function () { try { sc.clear(); } catch (e) {} });
   }
   function camErrorText(err) {
@@ -360,15 +349,20 @@
   function renderSaved() { $('savedCode').textContent = getCode() || 'none'; }
   function setStatus(msg, cls) { var s = $('setupStatus'); s.textContent = msg; s.className = 'status ' + (cls || ''); }
 
-  var setupMode = null; // 'save' | 'test'
+  var setupMode = null;  // 'save' | 'test'
+  var setupRun = 0;      // goes up on every start and end, so a late camera start can tell it is stale
+  var setupCam = Promise.resolve(); // the last camera start or stop; the next one waits for it
   function beginSetupScan(mode) {
+    var run = ++setupRun;
     setupMode = mode;
     $('setupReader').classList.remove('hidden');
     $('cancelScanBtn').classList.remove('hidden');
     setStatus(mode === 'save' ? 'Point the camera at the code you want to use…' : 'Scan your code to test…');
-    stopScanner(setupScanner).then(function () {
+    var old = setupScanner; setupScanner = null;
+    setupCam = setupCam.then(function () { return stopScanner(old); }).then(function () {
+      if (run !== setupRun) return null;
       return startScanner('setupReader', function (text) {
-        if (!text) return;
+        if (!text || run !== setupRun) return;
         if (setupMode === 'save') {
           setCode(text); renderSaved(); refreshAlarmScreen();
           setStatus('Saved! Your code is: ' + text, 'good');
@@ -378,13 +372,17 @@
           else setStatus('❌ Not your saved code: ' + text, 'bad');
         }
       });
-    }).then(function (sc) { setupScanner = sc; })
-      .catch(function (err) { setStatus(camErrorText(err), 'bad'); });
+    }).then(function (sc) {
+      if (run === setupRun) { setupScanner = sc; return; }
+      // Cancelled while the camera was starting: turn it off again.
+      return stopScanner(sc);
+    }).catch(function (err) { if (run === setupRun) setStatus(camErrorText(err), 'bad'); });
   }
   function endSetupScan() {
+    setupRun++;
     setupMode = null;
     var sc = setupScanner; setupScanner = null;
-    stopScanner(sc);
+    setupCam = setupCam.then(function () { return stopScanner(sc); });
     $('setupReader').classList.add('hidden');
     $('cancelScanBtn').classList.add('hidden');
   }
