@@ -30,6 +30,7 @@ You choose the steps, how many push-ups, and how many items. Everything is saved
 I ran the counter on recorded clips before using it:
 
 - A side-on clip labeled 12 push-ups counted 12. One labeled 11 counted 9.
+- A clip with a toe tap after each push-up, labeled 14, counted 19, because reaching back bends the arm too.
 - 20 clips of jumping jacks and lunges counted 0.
 - Clips filmed from the front often missed push-ups, which is why the app asks for a side view.
 
